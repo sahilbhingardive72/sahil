@@ -1,0 +1,261 @@
+%%writefile combined_cuda.cu
+
+#include <iostream>
+#include <cuda.h>
+#include <chrono>
+
+using namespace std;
+using namespace std::chrono;
+
+// ================================================================
+// PART 1 : MATRIX MULTIPLICATION
+// ================================================================
+
+// ---------------- Sequential Matrix Multiplication ----------------
+void sequentialMatrixMul(int *a, int *b, int *c, int n)
+{
+    for(int i = 0; i < n; i++)
+    {
+        for(int j = 0; j < n; j++)
+        {
+            int sum = 0;
+
+            for(int k = 0; k < n; k++)
+            {
+                sum += a[i * n + k] * b[k * n + j];
+            }
+
+            c[i * n + j] = sum;
+        }
+    }
+}
+
+// ---------------- CUDA Matrix Multiplication ----------------
+__global__ void matrixMul(int *a, int *b, int *c, int n)
+{
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if(row < n && col < n)
+    {
+        int sum = 0;
+
+        for(int k = 0; k < n; k++)
+        {
+            sum += a[row * n + k] * b[k * n + col];
+        }
+
+        c[row * n + col] = sum;
+    }
+}
+
+// ================================================================
+// PART 2 : VECTOR ADDITION
+// ================================================================
+
+// ---------------- Sequential Vector Addition ----------------
+void sequentialAdd(int *a, int *b, int *c, int n)
+{
+    for(int i = 0; i < n; i++)
+    {
+        c[i] = a[i] + b[i];
+    }
+}
+
+// ---------------- CUDA Parallel Vector Addition ----------------
+__global__ void vectorAdd(int *a, int *b, int *c, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if(i < n)
+    {
+        c[i] = a[i] + b[i];
+    }
+}
+
+// ================================================================
+// MAIN FUNCTION
+// ================================================================
+
+int main()
+{
+    // ============================================================
+    // MATRIX MULTIPLICATION
+    // ============================================================
+
+    int n = 500; // 500 x 500 matrix
+
+    int size = n * n * sizeof(int);
+
+    // Host matrices
+    int *a = new int[n * n];
+    int *b = new int[n * n];
+    int *c_seq = new int[n * n];
+    int *c_cuda = new int[n * n];
+
+    // Initialize matrices
+    for(int i = 0; i < n * n; i++)
+    {
+        a[i] = 1;
+        b[i] = 2;
+    }
+
+    // ---------------- Sequential Timing ----------------
+
+    auto start1 = high_resolution_clock::now();
+
+    sequentialMatrixMul(a, b, c_seq, n);
+
+    auto end1 = high_resolution_clock::now();
+
+    auto duration1 =
+    duration_cast<milliseconds>(end1 - start1);
+
+    // ---------------- CUDA Part ----------------
+
+    int *d_a, *d_b, *d_c;
+
+    cudaMalloc((void**)&d_a, size);
+    cudaMalloc((void**)&d_b, size);
+    cudaMalloc((void**)&d_c, size);
+
+    cudaMemcpy(d_a, a, size, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_b, b, size, cudaMemcpyHostToDevice);
+
+    // Thread configuration
+    dim3 threadsPerBlock(16, 16);
+
+    dim3 blocksPerGrid(
+        (n + 15) / 16,
+        (n + 15) / 16
+    );
+
+    // CUDA timing start
+    auto start2 = high_resolution_clock::now();
+
+    matrixMul<<<blocksPerGrid, threadsPerBlock>>>
+    (d_a, d_b, d_c, n);
+
+    cudaDeviceSynchronize();
+
+    auto end2 = high_resolution_clock::now();
+
+    auto duration2 =
+    duration_cast<milliseconds>(end2 - start2);
+
+    cudaMemcpy(c_cuda, d_c, size,
+               cudaMemcpyDeviceToHost);
+
+    // ---------------- Output ----------------
+
+    cout << "First 5 Matrix Multiplication Results:" << endl;
+
+    for(int i = 0; i < 5; i++)
+    {
+        cout << c_cuda[i] << " ";
+    }
+
+    cout << endl << endl;
+
+    cout << "Matrix Sequential Time : "
+         << duration1.count()
+         << " ms" << endl;
+
+    cout << "Matrix CUDA Parallel Time : "
+         << duration2.count()
+         << " ms" << endl;
+
+    // ---------------- Free Memory ----------------
+
+    cudaFree(d_a);
+    cudaFree(d_b);
+    cudaFree(d_c);
+
+    delete[] a;
+    delete[] b;
+    delete[] c_seq;
+    delete[] c_cuda;
+
+    // ============================================================
+    // VECTOR ADDITION
+    // ============================================================
+
+    int n2 = 1000000; // 10 lakh elements
+    int size2 = n2 * sizeof(int);
+
+    // Host arrays
+    int *va = new int[n2];
+    int *vb = new int[n2];
+    int *vc_seq = new int[n2];
+    int *vc_cuda = new int[n2];
+
+    // Initialize arrays
+    for(int i = 0; i < n2; i++)
+    {
+        va[i] = i;
+        vb[i] = i * 2;
+    }
+
+    // ---------------- Sequential Timing ----------------
+    auto start3 = high_resolution_clock::now();
+
+    sequentialAdd(va, vb, vc_seq, n2);
+
+    auto end3 = high_resolution_clock::now();
+
+    auto duration3 = duration_cast<milliseconds>(end3 - start3);
+
+    // ---------------- CUDA Part ----------------
+
+    int *vd_a, *vd_b, *vd_c;
+
+    cudaMalloc((void**)&vd_a, size2);
+    cudaMalloc((void**)&vd_b, size2);
+    cudaMalloc((void**)&vd_c, size2);
+
+    cudaMemcpy(vd_a, va, size2, cudaMemcpyHostToDevice);
+    cudaMemcpy(vd_b, vb, size2, cudaMemcpyHostToDevice);
+
+    // CUDA timing start
+    auto start4 = high_resolution_clock::now();
+
+    int threadsPerBlock2 = 256;
+    int blocksPerGrid2 = (n2 + threadsPerBlock2 - 1) / threadsPerBlock2;
+
+    vectorAdd<<<blocksPerGrid2, threadsPerBlock2>>>(vd_a, vd_b, vd_c, n2);
+
+    cudaDeviceSynchronize();
+
+    auto end4 = high_resolution_clock::now();
+
+    auto duration4 = duration_cast<milliseconds>(end4 - start4);
+
+    cudaMemcpy(vc_cuda, vd_c, size2, cudaMemcpyDeviceToHost);
+
+    // ---------------- Output ----------------
+
+    cout << endl << endl;
+
+    cout << "Vector Sequential Time : "
+         << duration3.count() << " ms" << endl;
+
+    cout << "Vector CUDA Parallel Time : "
+         << duration4.count() << " ms" << endl;
+
+    // ---------------- Free Memory ----------------
+
+    cudaFree(vd_a);
+    cudaFree(vd_b);
+    cudaFree(vd_c);
+
+    delete[] va;
+    delete[] vb;
+    delete[] vc_seq;
+    delete[] vc_cuda;
+
+    return 0;
+}
+
+//  Commands to run the program 
+//  !nvcc combined_cuda.cu -o combined_cuda
+//  !./combined_cuda
